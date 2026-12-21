@@ -1,7 +1,5 @@
-﻿# Скрипт демонстрации живых SQL-запросов pglineage на защите
-# Использование: .\scripts\run_demo_sql.ps1
-# Поднимает локальный кластер PostgreSQL 18 (порт 5439), при необходимости
-# инициализирует БД и выполняет пошаговый сценарий sql\05_demo_walkthrough.sql.
+﻿# Запуск проверочных SQL-запросов pglineage в psql
+# Запуск: powershell -ExecutionPolicy Bypass -File .\scripts\run_demo_sql.ps1
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -13,14 +11,20 @@ $LocalPgData = Join-Path $ProjectRoot ".local_pgdata"
 if (-not $env:PGHOST) {
     if (-not (Test-Path "$LocalPgData\PG_VERSION")) {
         Write-Host "Инициализация локального кластера PostgreSQL 18 в $LocalPgData ..."
-        & "$PgBin\initdb.exe" -D $LocalPgData -U postgres -E UTF8 --locale=C -A trust | Out-Null
+        Start-Process -FilePath "$PgBin\initdb.exe" `
+            -ArgumentList @("-D", $LocalPgData, "-U", "postgres", "-E", "UTF8", "--locale=C", "-A", "trust") `
+            -WindowStyle Hidden -Wait
         Add-Content -Path "$LocalPgData\postgresql.conf" -Value "`nport = 5439`nlisten_addresses = '127.0.0.1'`n"
     }
-    & "$PgBin\pg_ctl.exe" -D $LocalPgData status 2>$null | Out-Null
+
+    & "$PgBin\pg_isready.exe" -h 127.0.0.1 -p 5439 -U postgres -q
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Запуск PostgreSQL 18 на 127.0.0.1:5439 ..."
-        & "$PgBin\pg_ctl.exe" -D $LocalPgData -l "$LocalPgData\pg.log" start | Out-Null
+        Start-Process -FilePath "$PgBin\pg_ctl.exe" `
+            -ArgumentList @("-D", $LocalPgData, "-l", "$LocalPgData\pg.log", "start") `
+            -WindowStyle Hidden -Wait
     }
+
     $dbExists = & "$PgBin\psql.exe" -h 127.0.0.1 -p 5439 -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='pglineage_db'"
     if ($dbExists.Trim() -ne "1") {
         & "$PgBin\createdb.exe" -h 127.0.0.1 -p 5439 -U postgres pglineage_db
@@ -32,7 +36,6 @@ if (-not $env:PGHOST) {
     $env:PGPASSWORD = ""
 }
 
-# Проверяем, инициализирована ли схема lineage
 $hasSchema = & "$PgBin\psql.exe" -h $env:PGHOST -p $env:PGPORT -U $env:PGUSER -d $env:PGDATABASE -tAc "SELECT 1 FROM information_schema.schemata WHERE schema_name='lineage'"
 if ($hasSchema.Trim() -ne "1") {
     Write-Host "Инициализация схемы lineage и демо-хранилища demo_dwh ..."
