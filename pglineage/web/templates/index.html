@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pglineage — Происхождение и прослеживаемость данных PostgreSQL</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">PG</div>
+      <div>
+        <div class="brand-title">pglineage</div>
+        <div class="brand-sub">Data Lineage &amp; Provenance Explorer · PostgreSQL 18</div>
+      </div>
+    </div>
+    <nav class="tabs" id="mainTabs">
+      <button class="tab active" data-tab="graph">Граф зависимостей</button>
+      <button class="tab" data-tab="columns">Колонки и PII-аудит</button>
+      <button class="tab" data-tab="provenance">Построчный аудит и Time-Travel</button>
+      <button class="tab" data-tab="operations">Запуски и DDL-события</button>
+      <button class="tab" data-tab="parser">SQL-анализатор</button>
+    </nav>
+    <div class="topbar-actions">
+      <button class="btn btn-secondary" id="btnSyncCatalog" title="Пересканировать pg_depend для схемы demo_dwh">Синхронизировать pg_depend</button>
+    </div>
+  </header>
+
+  <section class="kpi-strip" id="kpiStrip"></section>
+
+  <main class="workspace">
+    <!-- TAB 1: DAG GRAPH -->
+    <section class="panel active" id="tab-graph">
+      <div class="graph-layout">
+        <div class="card graph-card">
+          <div class="card-header">
+            <div>
+              <h2>Граф происхождения данных (Table-Level DAG)</h2>
+              <span class="muted">Кликните по узлу, чтобы подсветить upstream-источники и downstream-влияние</span>
+            </div>
+            <div class="legend">
+              <span class="dot raw"></span>RAW
+              <span class="dot stg"></span>STAGING
+              <span class="dot dds"></span>DDS
+              <span class="dot mart"></span>MART / VIEW
+              <span class="dot stale"></span>STALE
+            </div>
+          </div>
+          <div class="svg-wrap" id="graphContainer"></div>
+        </div>
+
+        <aside class="card inspector-card" id="assetInspector">
+          <div class="card-header">
+            <h2 id="inspTitle">Выберите актив на графе</h2>
+            <span class="badge" id="inspLayer">—</span>
+          </div>
+          <div id="inspBody" class="insp-body">
+            <p class="muted">Нажмите на любую таблицу, представление или витрину, чтобы увидеть её столбцы, PII-флаги, upstream/downstream пути и примеры ключей записей.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: COLUMN LINEAGE & PII -->
+    <section class="panel" id="tab-columns">
+      <div class="stack-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>Прослеживаемость на уровне столбцов (Column-Level)</h2>
+          </div>
+          <div class="form-row">
+            <select id="colAssetSelect"></select>
+            <select id="colNameSelect"></select>
+            <select id="colDirSelect">
+              <option value="BOTH">UPSTREAM + DOWNSTREAM</option>
+              <option value="DOWNSTREAM">DOWNSTREAM (влияние)</option>
+              <option value="UPSTREAM">UPSTREAM (источники)</option>
+            </select>
+            <button class="btn btn-primary" id="btnTraceCol">Построить</button>
+          </div>
+          <div class="table-wrap">
+            <table id="colLineageTable">
+              <thead>
+                <tr>
+                  <th>Направление</th>
+                  <th>Глубина</th>
+                  <th>Актив</th>
+                  <th>Столбец</th>
+                  <th>Тип</th>
+                  <th>Правило</th>
+                  <th>Выражение</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Аудит распространения PII (Персональные данные)</h2>
+            <span class="badge badge-danger" id="piiWarnBadge">Проверка...</span>
+          </div>
+          <p class="muted small-pad">Автоматический рекурсивный обход от колонок с флагом <code>is_pii = TRUE</code>. Узлы, прошедшие без правила <code>MASK</code>, отмечаются как <strong>EXPOSED</strong>.</p>
+          <div class="table-wrap">
+            <table id="piiTable">
+              <thead>
+                <tr>
+                  <th>Источник PII</th>
+                  <th>Целевой актив.колонка</th>
+                  <th>Глубина</th>
+                  <th>Статус</th>
+                  <th>Маршрут</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ROW PROVENANCE & TIME-TRAVEL -->
+    <section class="panel" id="tab-provenance">
+      <div class="card toolbar-card">
+        <div class="form-row">
+          <label>Актив:</label>
+          <select id="rowAssetSelect"></select>
+          <label>Ключ записи (PK):</label>
+          <input type="text" id="rowPkInput" value="10" placeholder="например, 10 или 2026-12-01:Electronics" />
+          <button class="btn btn-primary" id="btnInspectRow">Исследовать запись</button>
+          <button class="btn btn-secondary" id="btnPresetPayment">Пример: raw_payments #10</button>
+          <button class="btn btn-secondary" id="btnPresetFact">Пример: dds_order_facts #10</button>
+          <button class="btn btn-secondary" id="btnPresetMart">Пример: mart_daily_revenue</button>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>История версий и JSONB-diff (Audit Trail)</h2>
+          </div>
+          <div id="rowHistoryList" class="timeline"></div>
+        </div>
+
+        <div class="stack-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Происхождение строки (Why-/Where-Provenance)</h2>
+            </div>
+            <div class="table-wrap">
+              <table id="rowProvTable">
+                <thead>
+                  <tr>
+                    <th>Уровень</th>
+                    <th>Источник (актив#PK)</th>
+                    <th>Цель (актив#PK)</th>
+                    <th>Правило</th>
+                    <th>Run ID</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Time-Travel реконструкция состояния записи</h2>
+            </div>
+            <div class="form-row">
+              <input type="text" id="ttTimestamp" placeholder="2026-12-12T13:45:00+03:00" />
+              <button class="btn btn-primary" id="btnTimeTravel">Восстановить на момент</button>
+            </div>
+            <pre class="code-box" id="ttResult">Выберите версию в ленте истории слева или введите метку времени TIMESTAMPTZ.</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PIPELINE RUNS & DDL AUDIT -->
+    <section class="panel" id="tab-operations">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>Журнал запусков пайплайнов (Activity Runs)</h2>
+          </div>
+          <div class="table-wrap">
+            <table id="runsTable">
+              <thead>
+                <tr>
+                  <th>Run ID</th>
+                  <th>Пайплайн</th>
+                  <th>Статус</th>
+                  <th>Инициатор</th>
+                  <th>Прочитано / Записано</th>
+                  <th>Длит., с</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Журнал DDL-событий и Impact Analysis (Event Triggers)</h2>
+          </div>
+          <div class="table-wrap">
+            <table id="ddlTable">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Команда</th>
+                  <th>Объект</th>
+                  <th>Затронутые downstream-активы</th>
+                  <th>SQL</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: SQL PARSER -->
+    <section class="panel" id="tab-parser">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header">
+            <h2>Статический SQL-анализатор связей</h2>
+          </div>
+          <textarea id="sqlInput" rows="16" class="sql-editor">CREATE VIEW demo_dwh.v_city_category_sales AS
+WITH active_orders AS (
+    SELECT o.order_id, o.customer_id, p.amount_rub, pr.category
+    FROM demo_dwh.stg_orders o
+    JOIN demo_dwh.stg_payments p ON p.order_id = o.order_id
+    JOIN demo_dwh.raw_products pr ON pr.product_id = o.product_id
+    WHERE o.order_status = 'completed'
+)
+SELECT
+    c.city AS customer_city,
+    ao.category,
+    COUNT(ao.order_id) AS orders_cnt,
+    SUM(ao.amount_rub)::numeric(14,2) AS revenue_rub
+FROM active_orders ao
+JOIN demo_dwh.stg_customers c ON c.customer_id = ao.customer_id
+GROUP BY c.city, ao.category;</textarea>
+          <div class="form-row">
+            <button class="btn btn-primary" id="btnParseSql">Разобрать SQL</button>
+            <button class="btn btn-secondary" id="btnParseRegister">Разобрать и сохранить в PostgreSQL</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Извлечённые зависимости (Table &amp; Column Lineage)</h2>
+          </div>
+          <div id="sqlParseResult" class="parse-result">
+            <p class="muted">Нажмите «Разобрать SQL», чтобы увидеть целевой объект, исходные таблицы, CTE и маппинг столбцов с правилами преобразований.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: pglineage-db
+    environment:
+      POSTGRES_DB: pglineage_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "${PGPASSWORD:?Set PGPASSWORD in .env}"
+    ports:
+      - "127.0.0.1:${PGPORT:-5432}:5432"
+    volumes:
+      - pglineage_data:/var/lib/postgresql
+      - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/02_capture_and_triggers.sql:/docker-entrypoint-initdb.d/02_capture_and_triggers.sql:ro
+      - ./sql/03_graph_queries.sql:/docker-entrypoint-initdb.d/03_graph_queries.sql:ro
+      - ./sql/04_demo_dwh.sql:/docker-entrypoint-initdb.d/04_demo_dwh.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pglineage_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: .
+    container_name: pglineage-web
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: pglineage_db
+      PGUSER: postgres
+      PGPASSWORD: "${PGPASSWORD:?Set PGPASSWORD in .env}"
+    ports:
+      - "127.0.0.1:${FLASK_PORT:-5050}:5050"
+
+volumes:
+  pglineage_data:
